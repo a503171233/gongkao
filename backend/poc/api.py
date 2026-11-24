@@ -1087,7 +1087,7 @@ def _qbank_row(question_id: int) -> dict | None:
     with study_store._connect() as conn:
         r = conn.execute(
             "SELECT id, qtype, question, options, answer, analysis, "
-            "knowledge_point, category, answer_status, ext_id "
+            "knowledge_point, category, answer_status, ext_id, images, material "
             "FROM question_bank WHERE id=?", (question_id,)).fetchone()
     if not r:
         return None

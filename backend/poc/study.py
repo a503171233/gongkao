@@ -366,6 +366,11 @@ class StudyStore:
                 conn.execute("ALTER TABLE question_bank ADD COLUMN ext_id TEXT DEFAULT ''")
             except sqlite3.OperationalError:
                 pass
+            # 迁移：批次29 资料分析/申论材料（独立于 question，避免拼进题干污染去重与显示）
+            try:
+                conn.execute("ALTER TABLE question_bank ADD COLUMN material TEXT DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
             # 迁移：题目来源（枚举类型 + 可选出处）
             try:
                 conn.execute("ALTER TABLE question_bank ADD COLUMN source_type TEXT DEFAULT ''")
@@ -824,10 +829,12 @@ class StudyStore:
                      source_url: str = "",
                      ext_id: str = "",
                      answer_status: str | None = None,
+                     material: str = "",
                      sensitive_check: bool = False) -> dict:
         """新增题库题目（管理端/CLI 用）。category_id 关联题型树节点（#24 R2）；
         images 为题干配图 URL 列表（#33 R2，白名单外 URL 自动剔除）；
         category 为课程大类（#35 R1，8 枚举，非法值兜底"综合"）；
+        material 为资料分析/申论背景材料（批次29，独立列，前端分区块展示）；
         source_type/source 为题目来源（枚举类型 + 可选出处）；
         answer_status：批次26-F 答案可信度标记——None=自动判定（选项范围+
         解析一致性校验，矛盾打 'pending' 待核不参与判分）；显式传 ''/'pending'
@@ -858,13 +865,14 @@ class StudyStore:
                 """INSERT INTO question_bank
                    (teacher_id, qtype, question, options, answer, analysis, difficulty,
                     knowledge_point, category_id, images, enabled, created_at, category,
-                    source_type, source, source_url, ext_id, answer_status)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)""",
+                    source_type, source, source_url, ext_id, answer_status, material)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (teacher_id, qtype, question, opts_json, answer, analysis,
                  max(1, min(5, int(difficulty))), knowledge_point or "",
                  (category_id or "").strip(), _imgs_json(images), now, n_cat,
                  n_source_type, (source or "").strip(), (source_url or "").strip(),
-                 (ext_id or "").strip(), (answer_status or "").strip()),
+                 (ext_id or "").strip(), (answer_status or "").strip(),
+                 (material or "").strip()),
             )
             qid = cur.lastrowid
         return {"id": qid, "teacher_id": teacher_id, "qtype": qtype,
@@ -996,6 +1004,8 @@ class StudyStore:
                     # 批次26-F：答案可信度（缺省 None=入库时自动判定，矛盾打 pending）
                     answer_status=(it.get("answer_status")
                                    if isinstance(it.get("answer_status"), str) else None),
+                    # 批次29：资料分析/申论材料（独立列）
+                    material=(it.get("material") or "").strip(),
                     sensitive_check=sensitive_check,
                 )
             except ValueError:
@@ -1446,6 +1456,8 @@ class StudyStore:
             options = []
         resp = {
             "question": q["question"],
+            # 批次29：资料分析/申论背景材料（独立列，前端分区块展示）
+            "material": (q.get("material") or ""),
             "type": q["qtype"],
             "options": options,
             "id": q["id"],
