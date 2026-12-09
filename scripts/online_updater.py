@@ -53,6 +53,9 @@ SMOKE_PORT = int(os.environ.get("UPDATE_SMOKE_PORT", "3000"))
 # 服务器可能用独立 compose 文件（如端口 3100 的 docker-compose.local.yml）
 COMPOSE_FILE = os.environ.get("UPDATE_COMPOSE_FILE", "").strip()
 COMPOSE = "docker compose" + (f" -f {COMPOSE_FILE}" if COMPOSE_FILE else "")
+# 构建器：compose（默认，带 bake/buildkit）或 docker（逐镜像 docker build）。
+# 部分服务器缺少 buildx，compose build 会卡在导出层；可切 docker 逐镜像构建。
+BUILDER = os.environ.get("UPDATE_BUILDER", "compose").strip().lower()
 
 
 def now():
@@ -212,6 +215,15 @@ def smoke_test():
     return results
 
 
+def build_images():
+    """构建前后端镜像。compose 构建器失败时建议切 UPDATE_BUILDER=docker。"""
+    if BUILDER == "docker":
+        run("DOCKER_BUILDKIT=0 docker build -t gongkao-backend:latest backend", timeout=2400)
+        run("DOCKER_BUILDKIT=0 docker build -t gongkao-frontend:latest frontend", timeout=2400)
+    else:
+        build_images()
+
+
 def _push_history(st, old, new, result, error, duration=0, reason="", by=""):
     hist = st.setdefault("history", [])
     ent = {"from": old, "to": new, "result": result, "error": error,
@@ -327,7 +339,7 @@ def do_update(trigger):
         if old:
             try:
                 run(f"git reset --hard {old}")
-                run(f"{COMPOSE} build backend frontend", timeout=2400)
+                build_images()
                 run(f"{COMPOSE} up -d", timeout=600)
                 smoke_test()
                 rollback_ok = True
