@@ -28,8 +28,11 @@ def _main():
         return None
 
     orig_store, orig_resolve = api.message_store, api._resolve_user
+    # 群发消息 delivered = 全站用户数；测试环境无用户库，固定为 2 以保证断言确定
+    orig_stats = api.admin_biz.user_stats_admin
     api.message_store = store
     api._resolve_user = fake_resolve
+    api.admin_biz.user_stats_admin = lambda: {"total": 2}
     client = TestClient(api.app)
     try:
         # 未登录访问用户消息接口 → 401；非 admin 访问管理端 → 403
@@ -110,6 +113,7 @@ def _main():
     finally:
         api.message_store = orig_store
         api._resolve_user = orig_resolve
+        api.admin_biz.user_stats_admin = orig_stats
 
 
 if __name__ == "__main__":

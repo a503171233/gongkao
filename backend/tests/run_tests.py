@@ -14,6 +14,7 @@
   - 线上冒烟测试（online_smoke.py / online_kernel_8mods.py）需真实服务器，
     默认不跑，可用 `--online` 显式包含。
 """
+import os
 import subprocess
 import sys
 import time
@@ -58,11 +59,17 @@ def main() -> int:
         name = f.name
         t = time.time()
         try:
+            # 子进程统一按 UTF-8 解码：Windows 默认 GBK 会让含中文/emoji 的
+            # 输出在 reader 线程抛 UnicodeDecodeError，测试本身其实是通过的
+            child_env = dict(os.environ, PYTHONIOENCODING="utf-8")
             r = subprocess.run(
                 [sys.executable, str(f)],
                 cwd=str(BACKEND),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=child_env,
                 timeout=300,
             )
             if r.returncode == 0:

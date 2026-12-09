@@ -1299,15 +1299,23 @@ def run_analysis(store: FenbiBindStore, user_id: str, aid: int,
             _p(f"拉取错题详情 {done}/{len(qids)}", pct)
 
         # 错题快照落库（学员隔离；解析 HTML → 纯文本，不落盘图片省空间）
-        rows = []
+        # 模块/知识点归属映射（批次28 改用 _sol_row 时漏建此映射，曾导致
+        # NameError → 整个分析任务失败；此处补齐。知识点优先取 children，
+        # 模块级 questionIds 兜底）
+        qid_paths: dict[str, tuple[str, str]] = {}
         for n in tree:
-            mod = str(n.get("name") or "")
-            mod_qids = {str(q) for q in (n.get("questionIds") or [])}
+            mod_name = str(n.get("name") or "")
             point_of = {}
             for ch in n.get("children") or []:
                 cname = str(ch.get("name") or "")
                 for q in (ch.get("questionIds") or []):
                     point_of[str(q)] = cname
+                    qid_paths.setdefault(str(q), (mod_name, cname))
+            for q in (n.get("questionIds") or []):
+                qid_paths.setdefault(str(q), (mod_name, point_of.get(str(q), "")))
+        rows = []
+        for n in tree:
+            mod_qids = {str(q) for q in (n.get("questionIds") or [])}
             for q in mod_qids:
                 raw = raw_by_id.get(q)
                 if not raw:

@@ -27,6 +27,20 @@ os.environ["EMBED_PROVIDER"] = "local"
 
 from poc import store  # noqa: E402
 from poc import answer  # noqa: E402
+from poc import models  # noqa: E402
+
+
+class _StubModelStore:
+    """批次27-L 起 ask() 会读模型注册表默认通道；测试固定为桩值，
+    避免回落到 .env 示例里的占位 key 触发「未配置 API_KEY」。"""
+
+    @staticmethod
+    def effective_default():
+        return {"model_id": "stub", "base_url": "http://stub/v1",
+                "api_key": "test-stub-key-not-a-real-credential"}
+
+
+models.get_ai_model_store = lambda: _StubModelStore()
 
 ok = True
 
@@ -59,7 +73,7 @@ def fake_retrieve_empty(query, teacher_id, top_n=None):
     return []
 
 
-def fake_llm(messages, tcfg):
+def fake_llm(messages, tcfg, **kwargs):
     calls["llm"] += 1
     return "转折之后是重点，转折之前可略读。"
 
@@ -69,7 +83,7 @@ def fake_guard(answer_text, hits, tcfg, teacher_id, query=""):
                                     "level": "pass" if guard_state["passed"] else "block"})
 
 
-def fake_stream_llm(messages, tcfg):
+def fake_stream_llm(messages, tcfg, **kwargs):
     calls["stream"] += 1
     yield {"type": "delta", "data": "转折之后"}
     yield {"type": "delta", "data": "是重点。"}
