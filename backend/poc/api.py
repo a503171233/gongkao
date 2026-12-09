@@ -6056,6 +6056,10 @@ def _fenbi_llm_call(messages):
             m = None
         if not (m and m.get("enabled") and (m.get("api_key") or "").strip()):
             continue
+        _base = (m.get("base_url") or "").strip()
+        if _base and _LLM_FAIL_FAST.get(_base, 0) > _time.time():
+            print(f"[fenbi_llm] 跳过 {mid}：通道 {_base} 近期失败（60s 冷却）", flush=True)
+            continue
         try:
             from . import llm as llm_biz
             out = llm_biz.call_llm(
@@ -6063,9 +6067,13 @@ def _fenbi_llm_call(messages):
                 base_url=m.get("base_url"), api_key=m.get("api_key"),
                 temperature=0.2, timeout=per_call)
             if out and out.strip():
+                if _base:
+                    _LLM_FAIL_FAST.pop(_base, None)
                 print(f"[fenbi_llm] 强模型 {mid} 生成成功（{len(out)} 字符）", flush=True)
                 return out
         except Exception as e:  # noqa: BLE001  逐个尝试下一个
+            if _base:
+                _LLM_FAIL_FAST[_base] = _time.time() + 60
             print(f"[fenbi_llm] 强模型 {mid} 失败：{type(e).__name__}: {str(e)[:100]}", flush=True)
     if _time.time() - t0 > budget:
         # 27-N：预算耗尽不再走默认链（同样 180s×重试会继续挂）——
