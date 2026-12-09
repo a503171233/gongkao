@@ -5817,6 +5817,14 @@ def admin_system_update_trigger(req: SystemUpdateReq = Body(default=SystemUpdate
         raise HTTPException(status_code=409, detail=str(e))
 
 
+@app.post("/admin/system-update/check")
+def admin_system_update_check(authorization: str = Header(default=""),
+                              x_admin_secret: str = Header(default="")):
+    """检查远端是否有新版本（仅刷新版本，不重建）。仅管理员。"""
+    _require_admin(authorization, x_admin_secret)
+    return admin_biz.system_update_check()
+
+
 @app.get("/admin/stats/quota")
 def admin_stats_quota(authorization: str = Header(default=""),
                       x_admin_secret: str = Header(default="")):

@@ -1846,6 +1846,30 @@ def backup_disk_usage() -> dict:
 
 _UPDATE_STATE = "/data/online_update.json"
 _UPDATE_TRIGGER = "/data/.update_trigger.json"
+_UPDATE_CHECK = "/data/.update_check.json"
+_UPDATE_HEARTBEAT = "/data/.update_heartbeat"
+_STALE_SECONDS = 180  # 守护心跳超时阈值：超过 3 分钟无心跳视为守护假死
+
+
+def _atomic_write(_P, path, text):
+    """原子写：先写 .tmp 再 replace，避免守护/API 并发读到半截 JSON。"""
+    import os as _os
+    tmp = str(path) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        _os.fsync(f.fileno())
+    _os.replace(tmp, str(path))
+
+
+def _heartbeat_age(_P):
+    """返回守护心跳距今秒数；无心跳返回 None。"""
+    import time as _t
+    try:
+        hb = int(_P(_UPDATE_HEARTBEAT).read_text(encoding="utf-8").strip())
+        return max(0, int(_t.time()) - hb)
+    except Exception:
+        return None
 
 
 def system_update_status() -> dict:
@@ -1858,10 +1882,26 @@ def system_update_status() -> dict:
         st = {"status": "idle", "stage": "", "progress": 0, "message": "",
               "current_commit": "", "remote_commit": "", "target_commit": "",
               "history": [], "updated_at": ""}
+    # schema 兼容：补齐 v2 字段
+    st.setdefault("deployed_commit", st.get("current_commit", ""))
+    st.setdefault("heartbeat", 0)
+    st.setdefault("warning", "")
+    st.setdefault("duration", 0)
+    st.setdefault("last_check", "")
     # 计算是否有新版本可用
     cur, remote = st.get("current_commit", ""), st.get("remote_commit", "")
     st["update_available"] = bool(remote and cur and remote != cur)
     st["history"] = (st.get("history") or [])[:20]
+    # 守护存活检测：心跳超时且状态为 running → 判定 stale，允许强制重试
+    age = _heartbeat_age(_P)
+    st["heartbeat_age"] = age
+    st["daemon_alive"] = (age is not None and age < _STALE_SECONDS)
+    if st.get("status") == "running" and age is not None and age > _STALE_SECONDS:
+        st["stale"] = True
+        st["message"] = (st.get("message", "") +
+                         f" ⚠守护心跳中断 {age}s，可能已异常退出，可强制重试")[:300]
+    else:
+        st["stale"] = False
     return st
 
 
@@ -1871,14 +1911,27 @@ def system_update_trigger(reason: str = "", force: bool = False,
     import json as _json
     from pathlib import Path as _P
     st = system_update_status()
-    if st.get("status") == "running":
+    if st.get("status") == "running" and not st.get("stale"):
         raise ValueError("已有更新任务正在执行，请等待完成")
     # 触发文件仍在（守护 3s 轮询尚未取走）也拒绝，避免窗口期重复触发
     if _P(_UPDATE_TRIGGER).exists():
         raise ValueError("已有更新请求待处理，请稍候")
+    if st.get("stale"):
+        reason = (reason or "管理端手动触发") + "（守护假死强制重试）"
+        force = True  # stale 时强制重建，确保状态收敛
     trig = {"reason": (reason or "管理端手动触发")[:100],
             "force": bool(force), "requested_by": admin_user,
             "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
-    _P(_UPDATE_TRIGGER).write_text(
-        _json.dumps(trig, ensure_ascii=False), encoding="utf-8")
+    _atomic_write(_P, _P(_UPDATE_TRIGGER), _json.dumps(trig, ensure_ascii=False))
     return {"ok": True, "trigger": trig}
+
+
+def system_update_check() -> dict:
+    """触发"检查远端版本"：写检查文件，守护 fetch 后仅刷新版本，不重建。"""
+    import json as _json
+    from pathlib import Path as _P
+    if _P(_UPDATE_CHECK).exists():
+        return {"ok": True, "msg": "检查请求已在处理中"}
+    chk = {"created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+    _atomic_write(_P, _P(_UPDATE_CHECK), _json.dumps(chk, ensure_ascii=False))
+    return {"ok": True, "trigger": chk}

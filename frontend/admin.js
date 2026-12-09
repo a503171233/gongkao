@@ -4723,52 +4723,67 @@ function updateStageBar(st) {
   </div>`;
 }
 
+function fmtDur(sec) {
+  sec = Number(sec || 0);
+  if (!sec) return '—';
+  return sec < 60 ? sec + '秒' : Math.floor(sec / 60) + '分' + (sec % 60) + '秒';
+}
+
 function renderUpdateStatus(st) {
   const running = st.status === 'running';
+  const stale = !!st.stale;
   const cur = esc(st.current_commit || '—');
   const remote = esc(st.remote_commit || '—');
   const avail = st.update_available;
+  const alive = st.daemon_alive;
+  const age = st.heartbeat_age;
   const statusMap = { idle: '空闲', running: '更新中', success: '成功', failed: '失败' };
-  const statusTxt = statusMap[st.status] || esc(st.status || '未知');
-  const badgeCls = st.status === 'success' ? 'green' : st.status === 'failed' ? 'red' : '';
-  const canUpdate = !running && (avail || st.force);
+  const statusTxt = stale ? '守护异常' : (statusMap[st.status] || esc(st.status || '未知'));
+  const badgeCls = stale ? 'red' : st.status === 'success' ? 'green' : st.status === 'failed' ? 'red' : '';
+  const hbTxt = alive === true ? `● 在线${age != null ? ' · ' + age + 's前' : ''}` :
+                alive === false ? '● 心跳超时' : '● 未知';
+  const hbCls = alive ? '#1a7f4b' : '#c0392b';
   return `
     <div class="cards">
       <div class="card"><div class="card-n ${badgeCls}">${statusTxt}</div><div class="card-l">更新状态</div></div>
-      <div class="card"><div class="card-n">${cur}</div><div class="card-l">当前版本</div></div>
+      <div class="card"><div class="card-n">${cur}</div><div class="card-l">线上版本</div></div>
       <div class="card"><div class="card-n ${avail ? 'green' : ''}">${remote}</div><div class="card-l">远端版本${avail ? ' · 有更新' : ''}</div></div>
-      <div class="card"><div class="card-n">${(st.history || []).length}</div><div class="card-l">更新记录</div></div>
+      <div class="card"><div class="card-n" style="color:${hbCls}">${hbTxt}</div><div class="card-l">守护进程</div></div>
     </div>
+    ${stale ? `<div class="err-tip" style="margin-top:10px">守护进程心跳已中断 ${age || '—'}s，更新任务可能异常终止。点击下方「强制重试」重新触发。</div>` : ''}
+    ${st.warning ? `<div class="hint" style="margin-top:10px;color:#b8860b;font-size:12.5px">⚠ ${esc(st.warning)}</div>` : ''}
     <div class="panel">
       <div class="panel-head">
         <h3>版本状态</h3>
         <div class="panel-actions">
           <button class="btn sm" onclick="checkUpdate()" ${running ? 'disabled' : ''}>🔍 检查更新</button>
-          <button class="btn primary" onclick="triggerUpdate()" ${running ? 'disabled' : ''}>🚀 立即更新</button>
+          <button class="btn primary" onclick="triggerUpdate()" ${running ? 'disabled' : ''}>${stale ? '⚠ 强制重试' : '🚀 立即更新'}</button>
         </div>
       </div>
       <div style="padding:16px">
         ${updateStageBar(st)}
         ${st.message ? `<div class="hint" style="margin-top:12px;color:${st.status === 'failed' ? '#c0392b' : 'var(--ink-3,#888)'};font-size:13px">${esc(st.message)}</div>` : ''}
         ${st.error ? `<div class="err-tip" style="margin-top:8px">${esc(st.error)}</div>` : ''}
+        ${st.last_check ? `<div class="hint" style="margin-top:8px;color:#888;font-size:12px">上次检查远端：${esc(st.last_check)}</div>` : ''}
         <div class="hint" style="margin-top:14px;color:#888;font-size:12.5px;line-height:1.7">
           流程：本地改代码 → 提交并推送到 GitHub → 点「立即更新」→ 系统从远端拉取最新代码、重建容器、自动冒烟。失败会自动回滚到上一版本。<br>
-          更新期间服务会短暂中断（约 1-3 分钟），数据（题库/用户/备份）存放在独立数据卷，不受影响。
+          更新期间服务会短暂中断（约 1-3 分钟），数据（题库/用户/备份）存放在独立数据卷，不受影响。守护进程独立于容器运行，容器重建时不受影响。
         </div>
       </div>
     </div>
     <div class="panel" style="margin-top:14px">
       <div class="panel-head"><h3>更新历史</h3></div>
       <div class="tbl-wrap"><table class="tbl">
-        <thead><tr><th>时间</th><th>从版本</th><th>到版本</th><th>结果</th><th>说明</th></tr></thead>
+        <thead><tr><th>时间</th><th>从版本</th><th>到版本</th><th>结果</th><th>耗时</th><th>说明</th></tr></thead>
         <tbody>${(st.history || []).map(h => `
           <tr>
             <td>${fmtTime(h.time)}</td>
             <td><code>${esc(h.from || '—')}</code></td>
             <td><code>${esc(h.to || '—')}</code></td>
             <td>${h.result === 'success' ? '<span style="color:#1a7f4b;font-weight:700">成功</span>' : '<span style="color:#c0392b;font-weight:700">失败</span>'}</td>
-            <td>${esc(h.error || '—')}</td>
-          </tr>`).join('') || '<tr><td colspan="5">暂无更新记录</td></tr>'}</tbody>
+            <td>${fmtDur(h.duration)}</td>
+            <td>${esc(h.error || h.reason || '—')}</td>
+          </tr>`).join('') || '<tr><td colspan="6">暂无更新记录</td></tr>'}</tbody>
       </table></div>
     </div>`;
 }
@@ -4788,6 +4803,7 @@ async function renderSystemUpdate() {
 
 function startUpdatePoll() {
   stopUpdatePoll();
+  let staleTicks = 0;
   _updatePollTimer = setInterval(async () => {
     try {
       const st = await admin('/admin/system-update/status');
@@ -4797,6 +4813,14 @@ function startUpdatePoll() {
       if (st.status !== 'running') {
         stopUpdatePoll();
         toast(st.status === 'success' ? '更新成功' : '更新结束', st.status === 'success' ? 'ok' : 'info');
+      } else if (st.stale) {
+        // 连续 2 次判定 stale 才停轮询（避免单帧误判）
+        if (++staleTicks >= 2) {
+          stopUpdatePoll();
+          toast('守护进程心跳中断，请在页面点击「强制重试」', 'error');
+        }
+      } else {
+        staleTicks = 0;
       }
     } catch (e) {
       // 更新期间容器重建会导致短暂 502，忽略继续轮询
@@ -4806,7 +4830,18 @@ function startUpdatePoll() {
 
 async function checkUpdate() {
   try {
-    const st = await admin('/admin/system-update/status');
+    const before = await admin('/admin/system-update/status');
+    const stampBefore = before.last_check || '';
+    // 触发守护真正 git fetch（而非只读缓存状态）
+    await admin('/admin/system-update/check', { method: 'POST' });
+    toast('正在检查远端版本…', 'info');
+    // 轮询等待 last_check 刷新（最多 ~10s）
+    let st = before;
+    for (let i = 0; i < 10; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      st = await admin('/admin/system-update/status');
+      if (st.last_check && st.last_check !== stampBefore) break;
+    }
     const c = $('#content');
     if (c) c.innerHTML = `<div class="page-head"><h2>在线更新</h2><p>通过 Git 拉取远端最新代码并重建系统</p></div>` + renderUpdateStatus(st);
     toast(st.update_available ? `发现新版本 ${st.remote_commit}` : '当前已是最新版本', 'info');
@@ -4814,7 +4849,11 @@ async function checkUpdate() {
 }
 
 async function triggerUpdate() {
-  if (!confirm('确定从 GitHub 拉取最新代码并重建系统吗？\n更新期间服务会短暂中断，失败将自动回滚。')) return;
+  const st = await admin('/admin/system-update/status').catch(() => ({}));
+  const tip = st.stale
+    ? '守护进程心跳已中断，强制重建到远端最新版本？\n（旧任务可能已终止，此操作会重新拉取）'
+    : '确定从 GitHub 拉取最新代码并重建系统吗？\n更新期间服务会短暂中断，失败将自动回滚。';
+  if (!confirm(tip)) return;
   try {
     const r = await admin('/admin/system-update/trigger', {
       method: 'POST',
@@ -4826,7 +4865,11 @@ async function triggerUpdate() {
       await renderSystemUpdate();
       startUpdatePoll();
     }
-  } catch (e) { toast('触发失败：' + e.message, 'error'); }
+  } catch (e) {
+    // 409（已有任务/待处理）也要刷新状态让用户看到实情
+    await renderSystemUpdate().catch(() => {});
+    toast('触发失败：' + e.message, 'error');
+  }
 }
 
 // ============================================================
