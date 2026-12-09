@@ -9,9 +9,15 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 # 先装依赖（利用缓存层）
-# 注：国内服务器默认 PyPI/DockerHub 不可达，恒走腾讯云 PyPI 镜像，否则构建静默卡死
+# 注：国内服务器默认 PyPI/DockerHub 不可达，优先腾讯云镜像；
+# 镜像偶发 522/超时（2026-12 实测）时依次回退清华源、官方源，避免更新直接失败。
 COPY requirements.txt .
-RUN pip install --no-cache-dir -i https://mirrors.cloud.tencent.com/pypi/simple -r requirements.txt
+RUN pip install --no-cache-dir --retries 5 --timeout 60 --prefer-binary \
+        -i https://mirrors.cloud.tencent.com/pypi/simple -r requirements.txt \
+    || pip install --no-cache-dir --retries 5 --timeout 60 --prefer-binary \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt \
+    || pip install --no-cache-dir --retries 5 --timeout 60 --prefer-binary \
+        -i https://pypi.org/simple -r requirements.txt
 
 # 拷贝 poc 包
 COPY poc ./poc
