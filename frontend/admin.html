@@ -426,6 +426,13 @@ a { color: var(--wood-deep); text-decoration: none; }
 /* 深色日志区滚动条融入 */
 .ac-logs::-webkit-scrollbar { width: 8px; }
 .ac-logs::-webkit-scrollbar-thumb { background: #30363d; border-radius: 4px; }
+/* 在线更新：进度条 */
+.upd-progress { margin: 4px 0 2px; }
+.upd-bar { height: 10px; background: var(--line-2, #e8e4dc); border-radius: 999px; overflow: hidden; }
+.upd-bar-fill { height: 100%; background: linear-gradient(90deg, var(--gold, #c9a24b), var(--wood, #6b4f2a)); border-radius: 999px; transition: width .4s var(--ease-out, ease); }
+.upd-bar-fill.ok { background: linear-gradient(90deg, #2f9e63, #1a7f4b); }
+.upd-bar-fill.bad { background: linear-gradient(90deg, #e05252, #c0392b); }
+.upd-bar-label { font-size: 12px; color: var(--ink-3, #888); margin-top: 7px; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -439,7 +446,7 @@ a { color: var(--wood-deep); text-decoration: none; }
 <script src="js/autocollect/ac-channels.js?v=20260925a" defer></script>
 <script src="js/autocollect/ac-content.js?v=20260912c" defer></script>
 <script src="js/autocollect/ac-logs.js?v=20260912b" defer></script>
-<script src="admin.js?v=20260928a" defer></script>
+<script src="admin.js?v=20261209u1" defer></script>
 <script>
 // 批次26 · 统计卡数字滚动（MutationObserver 覆盖所有子页渲染入口；.card-n 与 .value 通吃）
 (function () {

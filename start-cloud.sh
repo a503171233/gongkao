@@ -14,5 +14,15 @@ fi
 # 幂等启动/保活双容器（镜像已预先 build 好；容器自挂掉由 restart 策略自愈）
 docker compose up -d
 
+# 在线更新守护（跑在宿主机，容器重建时不受影响）：轮询数据卷触发文件执行 git 更新
+UPDATER_PID=/tmp/gongkao-online-updater.pid
+if [ -f "$UPDATER_PID" ] && kill -0 "$(cat "$UPDATER_PID")" 2>/dev/null; then
+  echo "[online-updater] 守护已在运行 pid=$(cat "$UPDATER_PID")"
+else
+  nohup python3 scripts/online_updater.py --daemon >> data/online_updater.log 2>&1 &
+  echo $! > "$UPDATER_PID"
+  echo "[online-updater] 守护已启动 pid=$(cat "$UPDATER_PID")"
+fi
+
 # 前台跟随容器状态，保持进程存活
 docker compose logs -f --tail 5

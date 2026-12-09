@@ -1840,3 +1840,42 @@ def backup_disk_usage() -> dict:
         "oldest": files[0].name if files else "",
         "updated_at": _t.strftime("%Y-%m-%d %H:%M:%S"),
     }
+
+
+# ---------- 在线更新（批次：通过 git 拉取远端代码重建系统） ----------
+
+_UPDATE_STATE = "/data/online_update.json"
+_UPDATE_TRIGGER = "/data/.update_trigger.json"
+
+
+def system_update_status() -> dict:
+    """读取在线更新状态（宿主机守护写入数据卷）。容器内无 git，只做状态透传。"""
+    import json as _json
+    from pathlib import Path as _P
+    try:
+        st = _json.loads(_P(_UPDATE_STATE).read_text(encoding="utf-8"))
+    except Exception:
+        st = {"status": "idle", "stage": "", "progress": 0, "message": "",
+              "current_commit": "", "remote_commit": "", "target_commit": "",
+              "history": [], "updated_at": ""}
+    # 计算是否有新版本可用
+    cur, remote = st.get("current_commit", ""), st.get("remote_commit", "")
+    st["update_available"] = bool(remote and cur and remote != cur)
+    st["history"] = (st.get("history") or [])[:20]
+    return st
+
+
+def system_update_trigger(reason: str = "", force: bool = False,
+                          admin_user: str = "") -> dict:
+    """写触发文件，宿主机守护轮询执行。若已有 running 任务则拒绝。"""
+    import json as _json
+    from pathlib import Path as _P
+    st = system_update_status()
+    if st.get("status") == "running":
+        raise ValueError("已有更新任务正在执行，请等待完成")
+    trig = {"reason": (reason or "管理端手动触发")[:100],
+            "force": bool(force), "requested_by": admin_user,
+            "created_at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+    _P(_UPDATE_TRIGGER).write_text(
+        _json.dumps(trig, ensure_ascii=False), encoding="utf-8")
+    return {"ok": True, "trigger": trig}

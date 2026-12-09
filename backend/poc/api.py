@@ -5786,6 +5786,37 @@ def admin_stats_overview(authorization: str = Header(default=""),
         metrics.snapshot(), guard_counter.stats())
 
 
+# ---------- 在线更新（通过 git 拉取远端代码重建系统） ----------
+@app.get("/admin/system-update/status")
+def admin_system_update_status(authorization: str = Header(default=""),
+                               x_admin_secret: str = Header(default="")):
+    """在线更新状态：当前版本/远端版本/进度/历史（仅管理员）。"""
+    _require_admin(authorization, x_admin_secret)
+    return admin_biz.system_update_status()
+
+
+class SystemUpdateReq(BaseModel):
+    reason: str = ""
+    force: bool = False
+
+
+@app.post("/admin/system-update/trigger")
+def admin_system_update_trigger(req: SystemUpdateReq = Body(default=SystemUpdateReq()),
+                                authorization: str = Header(default=""),
+                                x_admin_secret: str = Header(default="")):
+    """触发在线更新：写触发文件，宿主机守护轮询执行。仅管理员。"""
+    who = "admin"
+    try:
+        u = _admin_user(authorization)
+        who = str(u.get("username") or "admin")
+    except Exception:
+        pass  # X-Admin-Secret 通道无用户名，记 admin
+    try:
+        return admin_biz.system_update_trigger(req.reason, req.force, who)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
 @app.get("/admin/stats/quota")
 def admin_stats_quota(authorization: str = Header(default=""),
                       x_admin_secret: str = Header(default="")):

@@ -131,13 +131,14 @@ const TABS = [
       { id: 'aimodels', ico: '🤖', label: 'AI模型' },
       { id: 'banners',  ico: '🏷️', label: '轮播管理' },
       { id: 'backups',  ico: '💾', label: '数据备份' },
+      { id: 'systemupdate', ico: '🚀', label: '在线更新' },
   ]},
 ];
 const TITLES = {
   dashboard: '仪表盘', teachers: '老师管理', aimodels: 'AI模型', users: '用户管理',
   documents: '文档管理', questions: '题库管理', knowledge: '知识体系',
   recharge: '充值码', feedback: '答案反馈', forummod: '论坛治理', tracking: '运营统计',
-  banners: '轮播管理', messages: '消息中心', backups: '数据备份', autocollect: '自动采集',
+  banners: '轮播管理', messages: '消息中心', backups: '数据备份', systemupdate: '系统设置 · 在线更新', autocollect: '自动采集',
   'ac-overview': '自动采集 · 采集总览', 'ac-types': '自动采集 · 采集类型',
   'ac-channels': '自动采集 · 通道配置', 'ac-content': '自动采集 · 采集内容',
   'ac-logs': '自动采集 · 采集日志',
@@ -256,6 +257,7 @@ async function switchTab(tab) {
     try { history.pushState(null, '', '#/' + tab); } catch (e) { location.hash = '#/' + tab; }
   }
   stopAcLogsPoll();
+  stopUpdatePoll();
   currentTab = tab;
   $$('.nav-item').forEach(b => b.classList.remove('active'));
   const parent = navParentOf(tab);
@@ -283,6 +285,7 @@ async function switchTab(tab) {
     else if (tab === 'messages') await renderMessages();
     else if (tab === 'backups') await renderBackups();
     else if (tab === 'qbackups') await renderBackups();
+    else if (tab === 'systemupdate') await renderSystemUpdate();
     else if (tab === 'autocollect') { currentTab = ''; await switchTab('ac-overview'); return; }   // 旧入口兼容 → 采集总览（直接分发，不依赖 hashchange）
     else if (tab === 'ac-overview')  await renderAcOverview();
     else if (tab === 'ac-types')     await renderAcTypes();
@@ -4699,6 +4702,131 @@ async function recomputeIncentive(userId) {
     toast(`重算完成：${r.recomputed} 人。${detail}${(r.results || []).length > 5 ? '…' : ''}`, 'ok', 5000);
     renderIncentive();
   } catch (e) { toast('重算失败：' + e.message, 'err'); }
+}
+
+// ============================================================
+// 在线更新（git 拉取远端代码 → 重建系统；状态由宿主机守护写入数据卷）
+// ============================================================
+let _updatePollTimer = null;
+let _updatePct = 0;
+function stopUpdatePoll() {
+  if (_updatePollTimer) { clearInterval(_updatePollTimer); _updatePollTimer = null; }
+}
+
+function updateStageBar(st) {
+  const pct = Math.max(0, Math.min(100, Number(st.progress || 0)));
+  _updatePct = pct;
+  const cls = st.status === 'success' ? 'ok' : st.status === 'failed' ? 'bad' : '';
+  return `<div class="upd-progress">
+    <div class="upd-bar"><div class="upd-bar-fill ${cls}" style="width:${pct}%"></div></div>
+    <div class="upd-bar-label">${esc(st.stage || '空闲')} · ${pct}%</div>
+  </div>`;
+}
+
+function renderUpdateStatus(st) {
+  const running = st.status === 'running';
+  const cur = esc(st.current_commit || '—');
+  const remote = esc(st.remote_commit || '—');
+  const avail = st.update_available;
+  const statusMap = { idle: '空闲', running: '更新中', success: '成功', failed: '失败' };
+  const statusTxt = statusMap[st.status] || esc(st.status || '未知');
+  const badgeCls = st.status === 'success' ? 'green' : st.status === 'failed' ? 'red' : '';
+  const canUpdate = !running && (avail || st.force);
+  return `
+    <div class="cards">
+      <div class="card"><div class="card-n ${badgeCls}">${statusTxt}</div><div class="card-l">更新状态</div></div>
+      <div class="card"><div class="card-n">${cur}</div><div class="card-l">当前版本</div></div>
+      <div class="card"><div class="card-n ${avail ? 'green' : ''}">${remote}</div><div class="card-l">远端版本${avail ? ' · 有更新' : ''}</div></div>
+      <div class="card"><div class="card-n">${(st.history || []).length}</div><div class="card-l">更新记录</div></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <h3>版本状态</h3>
+        <div class="panel-actions">
+          <button class="btn sm" onclick="checkUpdate()" ${running ? 'disabled' : ''}>🔍 检查更新</button>
+          <button class="btn primary" onclick="triggerUpdate()" ${running ? 'disabled' : ''}>🚀 立即更新</button>
+        </div>
+      </div>
+      <div style="padding:16px">
+        ${updateStageBar(st)}
+        ${st.message ? `<div class="hint" style="margin-top:12px;color:${st.status === 'failed' ? '#c0392b' : 'var(--ink-3,#888)'};font-size:13px">${esc(st.message)}</div>` : ''}
+        ${st.error ? `<div class="err-tip" style="margin-top:8px">${esc(st.error)}</div>` : ''}
+        <div class="hint" style="margin-top:14px;color:#888;font-size:12.5px;line-height:1.7">
+          流程：本地改代码 → 提交并推送到 GitHub → 点「立即更新」→ 系统从远端拉取最新代码、重建容器、自动冒烟。失败会自动回滚到上一版本。<br>
+          更新期间服务会短暂中断（约 1-3 分钟），数据（题库/用户/备份）存放在独立数据卷，不受影响。
+        </div>
+      </div>
+    </div>
+    <div class="panel" style="margin-top:14px">
+      <div class="panel-head"><h3>更新历史</h3></div>
+      <div class="tbl-wrap"><table class="tbl">
+        <thead><tr><th>时间</th><th>从版本</th><th>到版本</th><th>结果</th><th>说明</th></tr></thead>
+        <tbody>${(st.history || []).map(h => `
+          <tr>
+            <td>${fmtTime(h.time)}</td>
+            <td><code>${esc(h.from || '—')}</code></td>
+            <td><code>${esc(h.to || '—')}</code></td>
+            <td>${h.result === 'success' ? '<span style="color:#1a7f4b;font-weight:700">成功</span>' : '<span style="color:#c0392b;font-weight:700">失败</span>'}</td>
+            <td>${esc(h.error || '—')}</td>
+          </tr>`).join('') || '<tr><td colspan="5">暂无更新记录</td></tr>'}</tbody>
+      </table></div>
+    </div>`;
+}
+
+async function renderSystemUpdate() {
+  const c = $('#content');
+  stopUpdatePoll();
+  c.innerHTML = `<div class="page-head"><h2>在线更新</h2><p>通过 Git 拉取远端最新代码并重建系统</p></div><div class="loading">加载中…</div>`;
+  try {
+    const st = await admin('/admin/system-update/status');
+    c.innerHTML = `<div class="page-head"><h2>在线更新</h2><p>通过 Git 拉取远端最新代码并重建系统</p></div>` + renderUpdateStatus(st);
+    if (st.status === 'running') startUpdatePoll();
+  } catch (e) {
+    c.innerHTML = `<p class="err">加载失败：${esc(e.message)}</p>`;
+  }
+}
+
+function startUpdatePoll() {
+  stopUpdatePoll();
+  _updatePollTimer = setInterval(async () => {
+    try {
+      const st = await admin('/admin/system-update/status');
+      const c = $('#content');
+      if (!c || currentTab !== 'systemupdate') { stopUpdatePoll(); return; }
+      c.innerHTML = `<div class="page-head"><h2>在线更新</h2><p>通过 Git 拉取远端最新代码并重建系统</p></div>` + renderUpdateStatus(st);
+      if (st.status !== 'running') {
+        stopUpdatePoll();
+        toast(st.status === 'success' ? '更新成功' : '更新结束', st.status === 'success' ? 'ok' : 'info');
+      }
+    } catch (e) {
+      // 更新期间容器重建会导致短暂 502，忽略继续轮询
+    }
+  }, 2500);
+}
+
+async function checkUpdate() {
+  try {
+    const st = await admin('/admin/system-update/status');
+    const c = $('#content');
+    if (c) c.innerHTML = `<div class="page-head"><h2>在线更新</h2><p>通过 Git 拉取远端最新代码并重建系统</p></div>` + renderUpdateStatus(st);
+    toast(st.update_available ? `发现新版本 ${st.remote_commit}` : '当前已是最新版本', 'info');
+  } catch (e) { toast('检查失败：' + e.message, 'error'); }
+}
+
+async function triggerUpdate() {
+  if (!confirm('确定从 GitHub 拉取最新代码并重建系统吗？\n更新期间服务会短暂中断，失败将自动回滚。')) return;
+  try {
+    const r = await admin('/admin/system-update/trigger', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: '管理端手动触发', force: false }),
+    });
+    if (r.ok) {
+      toast('已触发更新，正在拉取代码…', 'ok');
+      await renderSystemUpdate();
+      startUpdatePoll();
+    }
+  } catch (e) { toast('触发失败：' + e.message, 'error'); }
 }
 
 // ============================================================

@@ -47,36 +47,43 @@ def sha1_12(data):
 def download_images(meta, rows, img_dir=QIMG_DIR, md_path=''):
     """从 md 原文提取原始图片名 -> raw.githubusercontent 下载 -> sha1_12 落盘。
     不依赖 GitHub API（避免 403 rate limit）。"""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     paper_id = meta.get('源试卷ID', '')
     area = meta.get('考试', '')
     year = meta.get('年份', '')
     prefix = os.environ.get('GWY_IMG_PREFIX') or f'{area}/{year}/图片/assets-fenbi-{paper_id}/'
     raw_md = Path(md_path).read_text(encoding='utf-8') if md_path else ''
-    orig_names = set(re.findall(r'!\[[^\]]*\]\(图片/[^)]*/([^/)]+\.(?:png|jpg|jpeg|gif|webp))\)', raw_md))
+    orig_names = sorted(set(re.findall(r'!\[[^\]]*\]\(图片/[^)]*/([^/)]+\.(?:png|jpg|jpeg|gif|webp))\)', raw_md)))
     os.makedirs(img_dir, exist_ok=True)
-    saved = failed = 0
-    mapping = {}
-    for orig in sorted(orig_names):
+
+    def fetch_one(orig):
         dl = f'{RAW_BASE}/{urlquote(prefix + orig)}'
-        data = None
         for attempt in range(3):
             try:
                 req = urllib.request.Request(dl, headers={'User-Agent': 'gongkao-import'})
-                with urllib.request.urlopen(req, timeout=40) as resp:
-                    data = resp.read()
-                break
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    return orig, resp.read()
             except Exception:
-                time.sleep(2)
-        if data is None:
-            failed += 1
-            continue
-        local = sha1_12(data)
-        path = os.path.join(img_dir, local)
-        if not os.path.exists(path):
-            with open(path, 'wb') as f:
-                f.write(data)
-            saved += 1
-        mapping[orig] = local
+                if attempt < 2:
+                    time.sleep(1)
+        return orig, None
+
+    saved = failed = 0
+    mapping = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(fetch_one, orig) for orig in orig_names]
+        for fut in as_completed(futures):
+            orig, data = fut.result()
+            if data is None:
+                failed += 1
+                continue
+            local = sha1_12(data)
+            path = os.path.join(img_dir, local)
+            if not os.path.exists(path):
+                with open(path, 'wb') as f:
+                    f.write(data)
+                saved += 1
+            mapping[orig] = local
     print(f'  图片: 引用{len(orig_names)}张, 新落盘{saved}张, 失败{failed}张')
     # 保存映射供后续重导复用（避免重复下载/GitHub限流）
     mapfile = os.path.join(img_dir, '_imgmap_' + (paper_id or 'unknown') + '.json')
@@ -146,7 +153,8 @@ def main():
             'qtype': r['qtype'], 'question': r['question'], 'options': r['options'],
             'answer': r['answer'], 'analysis': r['analysis'],
             'difficulty': 3, 'knowledge_point': r['knowledge_point'],
-            'category': r['category'], 'images': r['images'],
+            'category': r['category'],
+            'images': ['/api/qimg/SHARED/' + n for n in r['images']],
             'material': r['material'], 'source_type': r['source_type'],
             'source': r['source'], 'source_url': r['source_url'],
             'ext_id': r['ext_id'], 'answer_status': r['answer_status'],
