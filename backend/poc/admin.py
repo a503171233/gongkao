@@ -1873,6 +1873,9 @@ def system_update_trigger(reason: str = "", force: bool = False,
     st = system_update_status()
     if st.get("status") == "running":
         raise ValueError("已有更新任务正在执行，请等待完成")
+    # 触发文件仍在（守护 3s 轮询尚未取走）也拒绝，避免窗口期重复触发
+    if _P(_UPDATE_TRIGGER).exists():
+        raise ValueError("已有更新请求待处理，请稍候")
     trig = {"reason": (reason or "管理端手动触发")[:100],
             "force": bool(force), "requested_by": admin_user,
             "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
