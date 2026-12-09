@@ -1875,7 +1875,7 @@ def system_update_trigger(reason: str = "", force: bool = False,
         raise ValueError("已有更新任务正在执行，请等待完成")
     trig = {"reason": (reason or "管理端手动触发")[:100],
             "force": bool(force), "requested_by": admin_user,
-            "created_at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
     _P(_UPDATE_TRIGGER).write_text(
         _json.dumps(trig, ensure_ascii=False), encoding="utf-8")
     return {"ok": True, "trigger": trig}
