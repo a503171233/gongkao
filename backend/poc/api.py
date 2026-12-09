@@ -34,6 +34,7 @@ from .chat import ChatStore
 from . import fenbi_bind
 from .fenbi_bind import FenbiBindStore, run_analysis
 from .guard import guard_counter
+from .llm import AIUnavailable
 from .metrics import metrics
 from .models import (
     get_ai_model_store as _get_aimodel,
@@ -530,14 +531,38 @@ def _resolve_user(authorization: str) -> dict:
     return auth_store.user_from_token(token)
 
 
-def _session_owner_guard(sess: dict | None, user: dict | None) -> None:
+_CLIENT_ID_RE = _re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+
+
+def _client_id(raw: str | None) -> str:
+    """匿名访客浏览器标识（前端 localStorage 生成，仅用于隔离各自的匿名会话）。"""
+    v = (raw or "").strip()
+    return v if _CLIENT_ID_RE.match(v) else ""
+
+
+def _anon_owner(client_id: str) -> str:
+    return ("anon:" + client_id) if client_id else "anonymous"
+
+
+def _session_owner_guard(sess: dict | None, user: dict | None,
+                         client_id: str = "") -> None:
     """会话归属校验（越权防护）：
-    匿名会话（owner=anonymous）公开可读；登录用户的会话仅本人可读/删。
+    - 登录用户的会话：仅本人可读/删；
+    - 新匿名会话（anon:<client_id>）：仅同一浏览器标识可读/删；
+    - 历史共享匿名会话（owner=anonymous）：不再公开——匿名身份无凭据，
+      无法证明归属，继续公开等同于把他人提问暴露给任意访客。
     """
     if sess is None:
         return
-    owner = sess.get("user_id") or "anonymous"
-    if owner != "anonymous" and (user is None or user["user_id"] != owner):
+    owner = sess.get("user_id") or ""
+    if owner.startswith("anon:"):
+        cid = _client_id(client_id)
+        if user is None and cid and owner == "anon:" + cid:
+            return
+        raise HTTPException(status_code=403, detail="无权访问该会话")
+    if not owner or owner == "anonymous":
+        raise HTTPException(status_code=403, detail="匿名会话已不再公开")
+    if user is None or user["user_id"] != owner:
         raise HTTPException(status_code=403, detail="无权访问该会话")
 
 
@@ -584,10 +609,13 @@ async def ask_upload(file: UploadFile = File(...),
 
 
 @app.post("/ask")
-def ask(req: AskReq, authorization: str = Header(default="")):
+def ask(req: AskReq, authorization: str = Header(default=""),
+        x_client_id: str = Header(default="")):
     _check_teacher(req.teacher_id)
     user = _resolve_user(authorization)
     _quota_guard(user)
+    # 匿名访客按浏览器标识隔离会话；登录用户仍以 user_id 归属
+    owner = user["user_id"] if user else _anon_owner(_client_id(x_client_id))
     # A5 内容审核预检：提问敏感词扫描（SENSITIVE_WORDS 配置后生效）
     if SENSITIVE_ENABLED:
         hit = check_sensitive(req.query)
@@ -605,12 +633,11 @@ def ask(req: AskReq, authorization: str = Header(default="")):
     sess = None
     if req.session_id:
         sess = chat_store.get_session(req.session_id)
-        # 会话不存在或归属老师不符 → 重建新会话
-        if sess is None or sess["teacher_id"] != req.teacher_id:
+        # 会话不存在 / 归属老师不符 / 不属于当前访客 → 重建新会话（防会话劫持）
+        if (sess is None or sess["teacher_id"] != req.teacher_id
+                or (sess.get("user_id") or "") != owner):
             req.session_id = ""
     if not req.session_id:
-        # 登录用户会话绑定其 user_id（匿名仍用 anonymous，行为不变）
-        owner = user["user_id"] if user else "anonymous"
         req.session_id = chat_store.create_session(req.teacher_id, owner)
 
     history = chat_store.get_messages(req.session_id, limit=HISTORY_LIMIT * 2)
@@ -716,16 +743,21 @@ def ask(req: AskReq, authorization: str = Header(default="")):
 
 @app.get("/sessions")
 def sessions(user_id: str = "anonymous", limit: int = 50, offset: int = 0,
-             authorization: str = Header(default="")):
+             authorization: str = Header(default=""),
+             x_client_id: str = Header(default="")):
     """某用户的会话列表（历史栏数据源）。limit/offset 分页。
-    越权防护：登录用户强制查询自己的会话（忽略 user_id）；未登录仅可查匿名会话。"""
+    越权防护：登录用户强制查询自己的会话（忽略 user_id）；
+    未登录按浏览器标识（X-Client-Id）查询本机匿名会话，无标识则返回空。"""
     user = _resolve_user(authorization)
     if user is not None:
         uid = user["user_id"]
     elif user_id != "anonymous":
         raise HTTPException(status_code=403, detail="无权查看他人会话")
     else:
-        uid = "anonymous"
+        cid = _client_id(x_client_id)
+        if not cid:
+            return {"sessions": [], "offset": offset, "limit": limit}
+        uid = _anon_owner(cid)
     return {
         "sessions": chat_store.list_sessions(uid, limit=limit),
         "offset": offset,
@@ -734,12 +766,13 @@ def sessions(user_id: str = "anonymous", limit: int = 50, offset: int = 0,
 
 
 @app.get("/sessions/{session_id}/messages")
-def session_messages(session_id: str, authorization: str = Header(default="")):
+def session_messages(session_id: str, authorization: str = Header(default=""),
+                     x_client_id: str = Header(default="")):
     """取某会话全部消息（前端刷新恢复用）。越权防护：归属校验。"""
     sess = chat_store.get_session(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail=f"会话不存在: {session_id}")
-    _session_owner_guard(sess, _resolve_user(authorization))
+    _session_owner_guard(sess, _resolve_user(authorization), x_client_id)
     return {"session_id": session_id, "teacher_id": sess["teacher_id"],
             "messages": chat_store.get_messages(session_id)}
 
@@ -1767,6 +1800,11 @@ _ESSAY_GRADE_PROMPT = """你是公务员考试资深阅卷专家。请对学生�
 }}"""
 
 
+# 通道快速失败缓存：key=base_url，value=解禁时间戳。
+# 上游连不上时首次仍会等 SDK 重试（约 8s），随后 60s 内直接 503，避免学员反复等待。
+_LLM_FAIL_FAST: dict[str, float] = {}
+
+
 def _grade_llm_call(messages, tcfg, max_tokens: int = 1500) -> str:
     """#36 批改 LLM 调用：注册表默认模型优先，失败回退全局主模型（仿 admin._llm_call）。
     批次27-E：空输出视为通道失败继续回退——部分 flash/思考型模型在长文 JSON
@@ -1780,6 +1818,9 @@ def _grade_llm_call(messages, tcfg, max_tokens: int = 1500) -> str:
         print(f"[grade_llm] effective_default 异常：{type(_eff_err).__name__}: {str(_eff_err)[:80]}", flush=True)
         eff = {}
     print(f"[grade_llm] eff通道 model={eff.get('model_id')} key_len={len((eff.get('api_key') or ''))} base_url={eff.get('base_url')}", flush=True)
+    fail_key = (eff or {}).get("base_url") or ""
+    if fail_key and _LLM_FAIL_FAST.get(fail_key, 0) > _time.time():
+        raise AIUnavailable("AI 服务暂不可用（模型通道近期连接失败），请稍后重试")
     eff_err: Exception | None = None
     eff_empty = False   # eff 通道被调用但返回空（区别于「无 eff 通道可调」）
     if eff:
@@ -1789,6 +1830,8 @@ def _grade_llm_call(messages, tcfg, max_tokens: int = 1500) -> str:
                 model=eff.get("model_id"), base_url=eff.get("base_url"),
                 api_key=eff.get("api_key"), temperature=0.2)
             if out and out.strip():
+                if fail_key:
+                    _LLM_FAIL_FAST.pop(fail_key, None)
                 return out
             eff_empty = True
             print("[grade_llm] 默认模型返回空输出，回退全局通道", flush=True)
@@ -1801,26 +1844,29 @@ def _grade_llm_call(messages, tcfg, max_tokens: int = 1500) -> str:
     # 掩盖 eff 通道真实异常（生产实锤：eff 超时被静默吞掉，报错却是全局 key 缺失）
     if not (_store._GLOBAL.api_key or "").strip():
         if eff_err is not None:
-            raise ValueError(
-                f"AI 默认模型调用失败（{type(eff_err).__name__}: {str(eff_err)[:100]}）；"
-                "全局通道亦未配置 API Key，请在管理后台「AI 模型管理」检查模型连通性")
+            # 学员侧只给可执行话术；上游异常类型/细节仅留在服务端日志
+            if fail_key:
+                _LLM_FAIL_FAST[fail_key] = _time.time() + 60
+            print(f"[grade_llm] 通道不可用，{fail_key or '全局'} 快速失败 60s", flush=True)
+            raise AIUnavailable("AI 服务暂不可用，请稍后重试；若持续失败请联系管理员检查模型通道")
         if eff_empty:
             # eff key 有效但输出为空 + 全局无凭据：报「空内容」而非误导性的 Key 未配置
-            raise ValueError(
-                "AI 服务返回了空内容（模型可能过载或长文不稳），请稍后重试；"
-                "也可在管理后台「AI 模型管理」更换默认模型")
-        raise ValueError(
-            "LLM API Key 未配置：请在管理后台「AI 模型管理」设置可用默认模型，"
-            "或在 .env 配置全局 API_KEY 后重启服务")
+            raise AIUnavailable("AI 服务返回了空内容，请稍后重试；若持续失败请联系管理员")
+        raise AIUnavailable("AI 能力当前未启用，请联系管理员配置模型通道")
     try:
         out = llm_biz.call_llm(messages, tcfg, max_tokens=max_tokens, temperature=0.2)
         if out and out.strip():
+            if fail_key:
+                _LLM_FAIL_FAST.pop(fail_key, None)
             return out
         raise ValueError("AI 服务返回了空内容（模型可能过载），请稍后重试")
     except ValueError:
         raise
     except Exception as e:  # noqa: BLE001
-        raise ValueError(f"AI 服务暂不可用（{str(e)[:80]}），请稍后重试")
+        if fail_key:
+            _LLM_FAIL_FAST[fail_key] = _time.time() + 60
+        print(f"[grade_llm] 全局通道失败：{type(e).__name__}: {str(e)[:150]}", flush=True)
+        raise AIUnavailable("AI 服务暂不可用，请稍后重试；若持续失败请联系管理员检查模型通道")
 
 
 def _extract_json_obj(text: str, repair: bool = True) -> dict:
@@ -2468,7 +2514,8 @@ def export_mistakes(authorization: str = Header(default="")):
 
 
 @app.delete("/sessions/{session_id}")
-def delete_session(session_id: str, authorization: str = Header(default="")):
+def delete_session(session_id: str, authorization: str = Header(default=""),
+                   x_client_id: str = Header(default="")):
     """删除会话及其消息。越权防护：归属校验（防他人会话被匿名删除）。
     #28 收口：匿名会话不允许任何人经 API 删除（匿名身份无凭据，公开可删=可被
     任意访客清空他人浏览痕迹/污染会话池）；前端「新会话」走 create 覆盖即可。"""
@@ -2477,7 +2524,7 @@ def delete_session(session_id: str, authorization: str = Header(default="")):
         return {"deleted": session_id, "success": False}
     if (sess.get("user_id") or "anonymous") == "anonymous":
         raise HTTPException(status_code=403, detail="匿名会话不支持删除")
-    _session_owner_guard(sess, _resolve_user(authorization))
+    _session_owner_guard(sess, _resolve_user(authorization), x_client_id)
     chat_store.delete_session(session_id)
     return {"deleted": session_id, "success": True}
 
@@ -6478,6 +6525,8 @@ def me_essay_grade(req: EssayGradeReq, authorization: str = Header(default="")):
     try:
         return essay_mod.grade_essay(essay_store, user["user_id"], req.model_dump(),
                                      _train_llm_call)
+    except AIUnavailable as e:
+        raise HTTPException(503, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -6505,6 +6554,8 @@ def me_interview_question(req: InterviewQReq, authorization: str = Header(defaul
     try:
         return interview_mod.gen_question(interview_store, user["user_id"],
                                           req.module, _train_llm_call, req.difficulty)
+    except AIUnavailable as e:
+        raise HTTPException(503, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -6516,6 +6567,8 @@ def me_interview_answer(req: InterviewAReq, authorization: str = Header(default=
     try:
         return interview_mod.review_answer(interview_store, user["user_id"],
                                            req.qid, req.answer, _train_llm_call)
+    except AIUnavailable as e:
+        raise HTTPException(503, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
 

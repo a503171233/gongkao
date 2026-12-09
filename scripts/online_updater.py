@@ -44,11 +44,15 @@ TRIGGER_FILE = DATA / ".update_trigger.json"
 CHECK_FILE = DATA / ".update_check.json"
 HEARTBEAT_FILE = DATA / ".update_heartbeat"
 LOCK_FILE = DATA / ".update.lock"
+DAEMON_LOCK_FILE = DATA / ".updater.daemon.lock"
 
 POLL_INTERVAL = 3          # 秒
 REFRESH_EVERY = 10         # 每 N 轮刷新一次远端版本（约 30s）
 BRANCH = os.environ.get("UPDATE_BRANCH", "master")
 SMOKE_PORT = int(os.environ.get("UPDATE_SMOKE_PORT", "3000"))
+# 服务器可能用独立 compose 文件（如端口 3100 的 docker-compose.local.yml）
+COMPOSE_FILE = os.environ.get("UPDATE_COMPOSE_FILE", "").strip()
+COMPOSE = "docker compose" + (f" -f {COMPOSE_FILE}" if COMPOSE_FILE else "")
 
 
 def now():
@@ -57,9 +61,42 @@ def now():
 
 def _atomic_write(path: Path, text: str):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    # 唯一临时名：多实例/多线程同时写同一目标时互不覆盖。
+    # 历史缺陷：固定 <name>.tmp 在并发守护下会被彼此 replace 掉，
+    # 启动阶段 beat() 直接抛 FileNotFoundError → watchdog 反复拉起形成崩溃循环。
+    tmp = path.with_name(
+        f"{path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def _acquire_daemon_lock():
+    """守护单实例锁（与更新互斥锁 .update.lock 分开，避免自锁）。
+
+    返回持有锁的文件对象；已有实例在跑时返回 None。
+    """
+    DAEMON_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    lf = open(DAEMON_LOCK_FILE, "a+")
+    try:
+        fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lf.close()
+        return None
+    lf.seek(0)
+    lf.truncate()
+    lf.write(str(os.getpid()))
+    lf.flush()
+    return lf
 
 
 def beat():
@@ -258,11 +295,11 @@ def do_update(trigger):
         # 3. build + up
         st.update(stage="构建镜像", progress=50)
         save_state(st, with_beat=True)
-        run("docker compose build backend frontend", timeout=2400)
+        run(f"{COMPOSE} build backend frontend", timeout=2400)
 
         st.update(stage="重启服务", progress=70)
         save_state(st, with_beat=True)
-        run("docker compose up -d", timeout=600)
+        run(f"{COMPOSE} up -d", timeout=600)
 
         # 4. 冒烟
         st.update(stage="冒烟验证", progress=88)
@@ -290,8 +327,8 @@ def do_update(trigger):
         if old:
             try:
                 run(f"git reset --hard {old}")
-                run("docker compose build backend frontend", timeout=2400)
-                run("docker compose up -d", timeout=600)
+                run(f"{COMPOSE} build backend frontend", timeout=2400)
+                run(f"{COMPOSE} up -d", timeout=600)
                 smoke_test()
                 rollback_ok = True
             except Exception as re:
@@ -358,6 +395,12 @@ def main():
         check_once()
         return
 
+    # 守护单实例：重复启动（watchdog + 手动）直接退出，避免多实例互相覆盖心跳
+    _lock = _acquire_daemon_lock()
+    if _lock is None:
+        print(f"[{now()}] 已有更新守护实例在运行，本次启动退出", flush=True)
+        return
+
     start_heartbeat()
     # 首次启动：若状态空，用工作区 HEAD 初始化锚点（仅此一次合理）
     st = load_state()
@@ -365,7 +408,10 @@ def main():
         cur = git_commit()
         st.update(deployed_commit=cur, current_commit=cur)
         save_state(st, with_beat=True)
-    beat()
+    try:
+        beat()
+    except Exception:  # noqa: BLE001  心跳失败不应导致守护启动即崩
+        traceback.print_exc()
     print(f"[{now()}] 在线更新守护启动（分支={BRANCH}, 间隔={POLL_INTERVAL}s, "
           f"线上版本={st['deployed_commit']}）", flush=True)
 
