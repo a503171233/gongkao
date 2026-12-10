@@ -101,7 +101,9 @@ def main():
     ap.add_argument('--dry-run', action='store_true')
     args = ap.parse_args()
 
-    meta, rows = parse_paper(args.md)
+    # 无「源试卷ID」的卷（尤其申论）：用仓库相对路径生成确定性 ID，保证 ext_id 唯一且重导幂等
+    paper_sha = hashlib.sha1((args.repo_path or args.md).encode('utf-8')).hexdigest()
+    meta, rows = parse_paper(args.md, paper_sha256=paper_sha)
     st = stats(rows)
     print(f"试卷: {meta.get('考试')}{meta.get('年份')} {meta.get('科目')} {meta.get('卷型')}")
     print(f"解析: {st}")
@@ -130,7 +132,7 @@ def main():
         dl_map = download_images(meta, rows, md_path=args.md)
         mapping.update(dl_map or {})
     if mapping:
-        meta, rows = parse_paper(args.md, img_map=mapping)
+        meta, rows = parse_paper(args.md, img_map=mapping, paper_sha256=paper_sha)
         print(f'重解析(图映射{len(mapping)}): {stats(rows)}')
 
     store = study.StudyStore()

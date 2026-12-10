@@ -22,7 +22,7 @@ from pathlib import Path
 IMG_RE = re.compile(r'!\[[^\]]*\]\(([^)]+)\)')
 Q_ANCHOR = re.compile(r'^### 第 (\d+) 题\s*$', re.M)
 DETAILS_RE = re.compile(
-    r'<details><summary>第 (\d+) 题[^<]*</summary>(.*?)</details>', re.S)
+    r'<details>\s*<summary>\s*第\s*(\d+)\s*题[^<]*</summary>(.*?)</details>', re.S)
 MATERIAL_RE = re.compile(r'^#{2,3}\s+材料\s*(\d+)\s*$', re.M)
 OPT_RE = re.compile(r'^([A-H])[.、]\s*(.+)$')
 
@@ -116,11 +116,20 @@ def split_question_block(block):
             options.append(f'{om.group(1)}. {om.group(2).strip()}')
         else:
             stem.append(line)
-    return '\n'.join(stem).strip(), options
+    # 申论题干行常被整行 **...** 包裹，逐行去除成对首尾加粗标记
+    cleaned = []
+    for ln in stem:
+        s = ln.strip()
+        if s.startswith('**') and s.endswith('**') and s.count('**') == 2:
+            ln = s[2:-2]
+        cleaned.append(ln)
+    return '\n'.join(cleaned).strip(), options
 
 
-def parse_answer_block(body):
-    """解析 <details> 内的答案/解析/考点/来源。"""
+def parse_answer_block(body, is_shenlun=False):
+    """解析 <details> 内的答案/解析/考点/来源。
+    申论作文范例外文常无 **参考答案** 标记（<summary> 后直接跟范文正文），
+    此时取正文全文（剥离尾部 **解析**/**考点**/**来源** 段）作为 answer。"""
     am = re.search(r'\*\*参考答案[^*]*\*\*\s*\n+([^\n]+)', body)
     ans = am.group(1).strip() if am else ''
     pm = re.search(r'\*\*解析\*\*\s*\n+(.*?)(?=\*\*考点\*\*|\*\*来源\*\*|$)', body, re.S)
@@ -129,6 +138,11 @@ def parse_answer_block(body):
     kp = km.group(1).strip() if km else ''
     sm = re.search(r'\*\*来源\*\*[：:]\s*([^\n]+)', body)
     src = sm.group(1).strip() if sm else ''
+    if not ans and is_shenlun:
+        # 剥离可能存在的尾部结构化段落，保留范文/作答正文全文
+        head = re.split(r'\n\s*\*\*(?:解析|考点|来源)\*\*', body, maxsplit=1)[0]
+        head = re.sub(r'^<summary>.*?</summary>\s*', '', head.strip(), flags=re.S)
+        ans = head.strip()
     return {'answer': ans, 'analysis': analysis, 'knowledge_point': kp, 'ref_source': src}
 
 
@@ -195,7 +209,7 @@ def parse_paper(md_path, img_map=None, paper_sha256=''):
         q_idx[int(m.group(1))] = (m.end(), end)
     answers = {}
     for m in DETAILS_RE.finditer(text):
-        answers[int(m.group(1))] = parse_answer_block(m.group(2))
+        answers[int(m.group(1))] = parse_answer_block(m.group(2), is_shenlun=is_shenlun)
 
     # 3. 组装行
     rows = []
