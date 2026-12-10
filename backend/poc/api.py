@@ -3873,7 +3873,7 @@ def admin_preview_document(
 
 # ---------- #33 R2：题目配图静态服务（公开只读，内容寻址不可变） ----------
 
-_QIMG_FNAME_RE = _re.compile(r"^[a-f0-9]{12}\.(png|jpe?g|gif|webp)$")
+_QIMG_FNAME_RE = _re.compile(r"^[a-f0-9]{12,64}\.(png|jpe?g|gif|webp)$")
 _QIMG_TID_RE = _re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _QIMG_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
               ".gif": "image/gif", ".webp": "image/webp"}

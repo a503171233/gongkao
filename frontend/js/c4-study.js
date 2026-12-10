@@ -29,7 +29,7 @@
   }
 
   // #33 R2 题干配图渲染：![图N](/api/qimg/...) → <img>（URL 白名单防 XSS，与后端一致）
-  var QIMG_URL_RE = /^\/api\/qimg\/[A-Za-z0-9_-]+\/[a-f0-9]{12}\.(png|jpe?g|gif|webp)$/;
+  var QIMG_URL_RE = /^\/api\/qimg\/[A-Za-z0-9_-]+\/[a-f0-9]{12,64}\.(png|jpe?g|gif|webp)$/;
   var QIMG_MARK_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
   function renderQText(text) {
     return escapeHtml(text).replace(QIMG_MARK_RE, function (m, alt, url) {

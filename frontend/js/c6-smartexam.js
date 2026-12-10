@@ -19,7 +19,7 @@
       .replace(/"/g, '&quot;');
   }
 
-  var QIMG_URL_RE = /^\/api\/qimg\/[A-Za-z0-9_-]+\/[a-f0-9]{12}\.(png|jpe?g|gif|webp)$/;
+  var QIMG_URL_RE = /^\/api\/qimg\/[A-Za-z0-9_-]+\/[a-f0-9]{12,64}\.(png|jpe?g|gif|webp)$/;
   var QIMG_MARK_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
   function renderQText(text) {
     return escapeHtml(text).replace(QIMG_MARK_RE, function (m, alt, url) {

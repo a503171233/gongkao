@@ -25,7 +25,7 @@ function fmtTime(s) { return s ? String(s).slice(0, 19) : '—'; }
 
 // #33 R2 题干图片渲染：题干中的 ![图N](/api/qimg/...) 标记 → <img>
 // URL 白名单与后端 ingest.QIMG_URL_RE 一致（仅 /api/qimg/{tid}/{sha1前12}.{ext}），防 XSS
-const _QIMG_URL_RE = /^\/api\/qimg\/[A-Za-z0-9_-]+\/[a-f0-9]{12}\.(png|jpe?g|gif|webp)$/;
+const _QIMG_URL_RE = /^\/api\/qimg\/[A-Za-z0-9_-]+\/[a-f0-9]{12,64}\.(png|jpe?g|gif|webp)$/;
 const _QIMG_MARK_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
 function qText(text, opts = {}) {
   return esc(text).replace(_QIMG_MARK_RE, (m, alt, url) => {

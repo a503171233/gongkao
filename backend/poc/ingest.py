@@ -69,7 +69,7 @@ def extract_text(path: str | Path) -> str:
 
 # 合法图片 URL（/api/qimg/{teacher_id}/{sha1前12}.{ext}）——qimg 端点白名单与此一致
 QIMG_URL_RE = re.compile(
-    r"^/api/qimg/[A-Za-z0-9_-]+/[a-f0-9]{12}\.(?:png|jpe?g|gif|webp)$")
+    r"^/api/qimg/[A-Za-z0-9_-]+/[a-f0-9]{12,64}\.(?:png|jpe?g|gif|webp)$")
 # 文本中的 Markdown 图片标记：![图N](/api/qimg/...)
 IMG_MARK_RE = re.compile(r"!\[(图\d+)\]\((/api/qimg/[^)\s]+)\)")
 
