@@ -54,6 +54,30 @@
     return b + '/' + p;
   }
 
+  // 匿名访客浏览器标识：只用于隔离各自的匿名会话（不涉及身份识别）。
+  // 首次访问生成一次并持久化，随 X-Client-Id 头发送。
+  var CLIENT_ID_KEY = 'gk_client_id';
+  function clientId() {
+    var id = '';
+    try { id = global.localStorage.getItem(CLIENT_ID_KEY) || ''; } catch (_) {}
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+      var rnd = '';
+      try {
+        if (global.crypto && global.crypto.getRandomValues) {
+          var buf = new Uint8Array(16);
+          global.crypto.getRandomValues(buf);
+          for (var i = 0; i < buf.length; i++) {
+            rnd += ('0' + buf[i].toString(16)).slice(-2);
+          }
+        }
+      } catch (_) {}
+      if (!rnd) rnd = String(Date.now()) + Math.random().toString(16).slice(2);
+      id = rnd.slice(0, 48);
+      try { global.localStorage.setItem(CLIENT_ID_KEY, id); } catch (_) {}
+    }
+    return id;
+  }
+
   function safeJson(text) {
     if (!text) return null;
     try { return JSON.parse(text); } catch (_) { return null; }
@@ -81,6 +105,7 @@
       // 公网发布代理可能剥离 Authorization 头，冗余携带 X-Auth-Token（nginx 侧转换回传）
       headers['X-Auth-Token'] = global.GK.store.token;
     }
+    headers['X-Client-Id'] = clientId();
 
     var init = { method: method, headers: headers };
     if (body !== undefined && method !== 'GET' && method !== 'HEAD') {
@@ -198,6 +223,7 @@
         // 公网发布代理可能剥离 Authorization 头，冗余携带 X-Auth-Token（nginx 侧转换回传）
         headers['X-Auth-Token'] = global.GK.store.token;
       }
+      headers['X-Client-Id'] = clientId();
       fetch(url, {
         method: 'POST',
         headers: headers,
@@ -376,6 +402,7 @@
       headers['Authorization'] = 'Bearer ' + global.GK.store.token;
       headers['X-Auth-Token'] = global.GK.store.token;
     }
+    headers['X-Client-Id'] = clientId();
     fetch('/api/me/export/docx', {
       method: 'POST', headers: headers,
       body: JSON.stringify({title: t, html: body})

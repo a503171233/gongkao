@@ -220,11 +220,17 @@ class FenbiBindStore:
                 detail     TEXT NOT NULL DEFAULT '',
                 error      TEXT NOT NULL DEFAULT '',
                 created_at TEXT,
+                updated_at TEXT,                            -- 最近一次进度更新（僵死判定用）
                 done_at    TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_fsl_user
                 ON fenbi_sync_log(user_id, created_at);
             """)
+            # b33.4 迁移：sync_log 补 updated_at（旧库无此列，僵死判定回退 created_at）
+            sl_cols = {r[1] for r in conn.execute(
+                "PRAGMA table_info(fenbi_sync_log)").fetchall()}
+            if "updated_at" not in sl_cols:
+                conn.execute("ALTER TABLE fenbi_sync_log ADD COLUMN updated_at TEXT")
             # 批次28 迁移：三表补 material 列（资料分析材料/图文题材料快照）。
             # CREATE TABLE IF NOT EXISTS 对已存在的旧表不生效，须逐表检查补列。
             for tbl in ("fenbi_wrong_questions", "fenbi_collect_questions",
@@ -537,23 +543,41 @@ class FenbiBindStore:
     # ---- 批次27 · 同步任务留痕 ----
 
     def start_sync(self, user_id: str, kind: str) -> tuple[int, str]:
-        """新建同步任务；同 kind 有 running 则拒绝（防并发重复拉取）。"""
+        """新建同步任务；同 kind 有 running 则拒绝（防并发重复拉取）。
+
+        b33.4：running 超时（默认 15 分钟无进度）视为僵死——容器重启/线程被杀后
+        否则会被「该同步正在进行中」永久卡死（同 analyses 的 27-E 修复）。"""
         with self._connect() as conn:
             r = conn.execute(
-                "SELECT id FROM fenbi_sync_log WHERE user_id=? AND kind=?"
-                " AND status='running'", (user_id, kind)).fetchone()
+                "SELECT id, created_at, updated_at FROM fenbi_sync_log"
+                " WHERE user_id=? AND kind=? AND status='running'",
+                (user_id, kind)).fetchone()
             if r:
-                return 0, "该同步正在进行中，请稍候"
+                last = r["updated_at"] or r["created_at"]
+                stale = False
+                if last:
+                    try:
+                        dt = datetime.strptime(last, "%Y-%m-%d %H:%M:%S")
+                        stale = time.time() - dt.timestamp() > 900
+                    except ValueError:
+                        stale = False
+                if not stale:
+                    return 0, "该同步正在进行中，请稍候"
+                conn.execute(
+                    "UPDATE fenbi_sync_log SET status='failed', stage='异常',"
+                    " error='任务中断（服务重启或进程异常），请重新同步',"
+                    " done_at=? WHERE id=?", (_now(), r["id"]))
             cur = conn.execute(
                 "INSERT INTO fenbi_sync_log(user_id, kind, status,"
-                " stage, created_at) VALUES(?,?,'running','准备',?)",
-                (user_id, kind, _now()))
+                " stage, created_at, updated_at) VALUES(?,?,'running','准备',?,?)",
+                (user_id, kind, _now(), _now()))
         return int(cur.lastrowid), ""
 
     def update_sync(self, sid: int, **kw) -> None:
+        kw.setdefault("updated_at", _now())
         cols, vals = [], []
         for k in ("status", "stage", "progress", "total", "new_count",
-                  "detail", "error", "done_at"):
+                  "detail", "error", "updated_at", "done_at"):
             if k in kw:
                 cols.append(f"{k}=?")
                 vals.append(kw[k])
@@ -1299,15 +1323,23 @@ def run_analysis(store: FenbiBindStore, user_id: str, aid: int,
             _p(f"拉取错题详情 {done}/{len(qids)}", pct)
 
         # 错题快照落库（学员隔离；解析 HTML → 纯文本，不落盘图片省空间）
-        rows = []
+        # 模块/知识点归属映射（批次28 改用 _sol_row 时漏建此映射，曾导致
+        # NameError → 整个分析任务失败；此处补齐。知识点优先取 children，
+        # 模块级 questionIds 兜底）
+        qid_paths: dict[str, tuple[str, str]] = {}
         for n in tree:
-            mod = str(n.get("name") or "")
-            mod_qids = {str(q) for q in (n.get("questionIds") or [])}
+            mod_name = str(n.get("name") or "")
             point_of = {}
             for ch in n.get("children") or []:
                 cname = str(ch.get("name") or "")
                 for q in (ch.get("questionIds") or []):
                     point_of[str(q)] = cname
+                    qid_paths.setdefault(str(q), (mod_name, cname))
+            for q in (n.get("questionIds") or []):
+                qid_paths.setdefault(str(q), (mod_name, point_of.get(str(q), "")))
+        rows = []
+        for n in tree:
+            mod_qids = {str(q) for q in (n.get("questionIds") or [])}
             for q in mod_qids:
                 raw = raw_by_id.get(q)
                 if not raw:

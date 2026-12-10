@@ -35,6 +35,14 @@ from .metrics import metrics
 _RETRYABLE_5XX = frozenset({500, 502, 503, 504})
 
 
+class AIUnavailable(ValueError):
+    """AI 能力不可用（通道连不上/超时/未配置密钥）。
+
+    继承 ValueError 以兼容既有「业务校验失败 → 400」的调用方；
+    对学员可见的接口应单独捕获并映射为 503，避免把上游异常细节透给前端。
+    """
+
+
 def _openai(base_url: str | None = None, api_key: str | None = None,
             timeout: float | None = None):
     """构造 OpenAI 兼容客户端：密钥/端点/超时默认取 config；可被 AI 模型管理页的

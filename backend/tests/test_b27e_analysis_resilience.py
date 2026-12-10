@@ -242,7 +242,8 @@ def _main():
                                 api.cfg.get_teacher("T001"))
             chk("无 key 清晰报错", False)
         except ValueError as e:
-            chk("无 key 清晰报错", "API Key 未配置" in str(e))
+            # 批次33：无可用通道时统一为学员可读话术，不再暴露内部 Key 配置细节
+            chk("无 key 清晰报错", "AI 能力当前未启用" in str(e))
     finally:
         api._get_aimodel = orig_eff
         llm_biz.call_llm = orig_call

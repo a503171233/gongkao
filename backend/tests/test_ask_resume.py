@@ -121,7 +121,7 @@ check("非流式+resume: assistant 消息存在", any(m["role"] == "assistant" f
 from poc import answer as ans  # noqa: E402
 
 # 协议语义测试：stub 掉 LLM 流与守卫（各自有专属测试），聚焦 resume 事件契约
-ans._stream_llm = lambda messages, tcfg: iter(
+ans._stream_llm = lambda messages, tcfg, **kwargs: iter(
     [{"type": "delta", "data": "A"}, {"type": "delta", "data": "B"}])
 ans.run_guard = lambda answer, hits, tcfg, teacher_id, query="": (True, {"level": "pass"})
 
